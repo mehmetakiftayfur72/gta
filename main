@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <title>Ders Sunumu - Gömülü Paket</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0c1017; overflow: hidden; font-family: system-ui, sans-serif; }
+    canvas { width: 100%; height: 100%; display: block; }
+    #hud {
+      position: fixed; left: 16px; bottom: 16px; color: #eef3f8;
+      background: rgba(10, 14, 22, 0.75); border: 1px solid rgba(255,255,255,0.16);
+      padding: 10px 14px; border-radius: 10px; font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="hud">
+    <div><b>Skor:</b> <span id="score">0</span> • <b>Hız:</b> <span id="spd">0</span></div>
+    <div>WASD: Sür • Space: Fren • R: Sıfırla</div>
+  </div>
+
+  <!-- HTML içine gömülü sahne/ayar verisi -->
+  <script id="embedded-world" type="application/json">
+    {
+      "blockSize": 240,
+      "car": { "maxSpeed": 17, "accel": 0.36, "turn": 0.036 },
+      "checkpoints": [
+        { "x": 0, "y": 480, "r": 55 },
+        { "x": 720, "y": 480, "r": 55 },
+        { "x": 720, "y": -480, "r": 55 },
+        { "x": -720, "y": -480, "r": 55 }
+      ],
+      "buildings": [
+        { "x": 240, "y": 240, "w": 120, "d": 120, "h": 140 },
+        { "x": -240, "y": 240, "w": 120, "d": 120, "h": 190 },
+        { "x": 240, "y": -240, "w": 120, "d": 120, "h": 110 },
+        { "x": -240, "y": -240, "w": 120, "d": 120, "h": 230 },
+        { "x": 480, "y": 0, "w": 120, "d": 120, "h": 165 },
+        { "x": -480, "y": 0, "w": 120, "d": 120, "h": 135 }
+      ]
+    }
+  </script>
+
+  <!-- İsteğe bağlı: kendi base64 Wasm/JS verini buraya gömebilirsin -->
+  <script id="embedded-blob" type="text/plain"></script>
+
+  <script>
+    const world = JSON.parse(document.getElementById("embedded-world").textContent);
+    const blobSize = document.getElementById("embedded-blob").textContent.trim().length;
+    if (blobSize > 0) console.log("Gömülü blob boyutu (karakter):", blobSize);
+
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+    const scoreEl = document.getElementById("score");
+    const spdEl = document.getElementById("spd");
+
+    function resize() { canvas.width = innerWidth; canvas.height = innerHeight; }
+    addEventListener("resize", resize);
+    resize();
+
+    const keys = {};
+    addEventListener("keydown", e => keys[e.key.toLowerCase()] = true);
+    addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+
+    const player = { x: 0, y: 0, angle: 0, speed: 0, cp: 0, score: 0 };
+
+    function project(wx, wy, wz) {
+      const dx = wx - player.x, dy = wy - player.y;
+      const c = Math.cos(-player.angle), s = Math.sin(-player.angle);
+      const rx = dx * c - dy * s, ry = dx * s + dy * c;
+      const z = Math.max(20, ry + 140);
+      const scale = 520 / z;
+      return { x: canvas.width * 0.5 + rx * scale, y: canvas.height * 0.62 - (wz - 28) * scale * 0.55, scale, ry };
+    }
+
+    function update() {
+      if (keys["r"]) { player.x = 0; player.y = 0; player.angle = 0; player.speed = 0; }
+      const acc = (keys["w"] ? 1 : 0) - (keys["s"] ? 0.8 : 0);
+      player.speed += acc * world.car.accel;
+      if (keys[" "]) player.speed *= 0.88;
+      player.speed *= 0.985;
+      player.speed = Math.max(-6, Math.min(world.car.maxSpeed, player.speed));
+
+      const turn = (keys["d"] ? 1 : 0) - (keys["a"] ? 1 : 0);
+      player.angle += turn * world.car.turn * Math.sign(player.speed || 0.2);
+
+      const nx = player.x + Math.sin(player.angle) * player.speed;
+      const ny = player.y + Math.cos(player.angle) * player.speed;
+
+      // Basit bina çarpışma kontrolü
+      const hit = world.buildings.some(b =>
+        Math.abs(nx - b.x) < b.w * 0.5 + 18 && Math.abs(ny - b.y) < b.d * 0.5 + 18
+      );
+      if (!hit) { player.x = nx; player.y = ny; } else { player.speed *= -0.35; }
+
+      const target = world.checkpoints[player.cp];
+      if (Math.hypot(player.x - target.x, player.y - target.y) < target.r) {
+        player.score += 100;
+        scoreEl.textContent = player.score;
+        player.cp = (player.cp + 1) % world.checkpoints.length;
+      }
+      spdEl.textContent = Math.round(Math.abs(player.speed) * 11);
+    }
+
+    function drawBuilding(b) {
+      const pts = [
+        [b.x - b.w/2, b.y - b.d/2], [b.x + b.w/2, b.y - b.d/2],
+        [b.x + b.w/2, b.y + b.d/2], [b.x - b.w/2, b.y + b.d/2]
+      ];
+      const base = pts.map(([x, y]) => project(x, y, 0));
+      const top = pts.map(([x, y]) => project(x, y, b.h));
+      if (base.every(p => p.ry < -120)) return;
+
+      ctx.fillStyle = "#2b3b52";
+      for (let i = 0; i < 4; i++) {
+        const j = (i + 1) % 4;
+        ctx.beginPath();
+        ctx.moveTo(base[i].x, base[i].y); ctx.lineTo(base[j].x, base[j].y);
+        ctx.lineTo(top[j].x, top[j].y); ctx.lineTo(top[i].x, top[i].y);
+        ctx.closePath(); ctx.fill();
+      }
+      ctx.fillStyle = "#485e7d";
+      ctx.beginPath();
+      top.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+      ctx.closePath(); ctx.fill();
+    }
+
+    (function loop() {
+      update();
+      ctx.fillStyle = "#161d28";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const cp = world.checkpoints[player.cp];
+      const pcp = project(cp.x, cp.y, 2);
+      ctx.strokeStyle = "#4ade80";
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(pcp.x, pcp.y, Math.max(8, cp.r * pcp.scale * 0.5), 0, Math.PI * 2); ctx.stroke();
+
+      for (const b of world.buildings) drawBuilding(b);
+
+      ctx.fillStyle = "#ef4444";
+      ctx.fillRect(canvas.width * 0.5 - 22, canvas.height * 0.76 - 42, 44, 84);
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
